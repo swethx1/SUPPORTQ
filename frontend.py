@@ -1,16 +1,29 @@
 
-import re
+# import re
 
-import requests
+# import requests
+# import streamlit as st
+
+import re
+import uuid
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 import streamlit as st
 
-
+from app.document_processor import extract_text_from_pdf
+from app.retriever import (
+    chunk_document_text,
+    index_document_chunks,
+    search_document_chunks,
+)
+from app.llm import generate_answer
 # --------------------------------------------------
 # Configuration
 # --------------------------------------------------
 
-API_URL = "http://127.0.0.1:8000"
-REQUEST_TIMEOUT = 180
+# API_URL = "http://127.0.0.1:8000"
+# REQUEST_TIMEOUT = 180
 
 st.set_page_config(
     page_title="SupportIQ",
@@ -211,35 +224,53 @@ def clear_active_document():
 
 
 def upload_pdf(uploaded_file):
-    """Send the selected PDF to FastAPI."""
-    response = requests.post(
-        f"{API_URL}/upload-document",
-        files={
-            "file": (
-                uploaded_file.name,
-                uploaded_file.getvalue(),
-                "application/pdf",
-            )
-        },
-        timeout=REQUEST_TIMEOUT,
-    )
-    response.raise_for_status()
-    return response.json()
+    """Extract and index the uploaded PDF directly."""
+    with NamedTemporaryFile(suffix=".pdf", delete=False) as temp_file:
+        temp_file.write(uploaded_file.getvalue())
+        temp_path = Path(temp_file.name)
+
+    try:
+        extracted_text = extract_text_from_pdf(str(temp_path))
+        if not extracted_text.strip():
+            raise ValueError("No readable text found. Scanned PDFs may require OCR.")
+
+        document_id = str(uuid.uuid4())
+        chunks = chunk_document_text(extracted_text)
+        index_document_chunks(document_id, chunks)
+
+        return {
+            "document_id": document_id,
+            "filename": uploaded_file.name,
+        }
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def ask_question(document_id, question):
-    """Ask a question about the active document."""
-    response = requests.post(
-        f"{API_URL}/ask-document",
-        json={
-            "document_id": document_id,
-            "question": question,
-        },
-        timeout=REQUEST_TIMEOUT,
+    """Retrieve relevant passages and generate an answer."""
+    matches = search_document_chunks(
+        document_id=document_id,
+        query=question,
+        limit=4,
     )
-    response.raise_for_status()
-    return response.json()
+    if not matches:
+        return {
+            "answer": "No relevant passages were found for this document.",
+            "sources": [],
+        }
 
+    context = "\n\n".join(
+        f"[Page {m['page']}]\n{m['content']}" for m in matches
+    )
+    answer = generate_answer(question, context)
+
+    return {
+        "answer": answer,
+        "sources": [
+            {"page": m["page"], "content": m["content"]}
+            for m in matches
+        ],
+    }
 
 def format_source_text(content):
     """Normalize whitespace in extracted PDF text."""
@@ -295,21 +326,7 @@ def display_message(message):
 
 
 def error_details(error):
-    """Extract a readable API error."""
-    if (
-        isinstance(error, requests.HTTPError)
-        and error.response is not None
-    ):
-        try:
-            data = error.response.json()
-            detail = data.get("detail")
-
-            if detail:
-                return str(detail)
-
-        except ValueError:
-            pass
-
+    """Return a readable error message."""
     return str(error)
 
 
@@ -423,7 +440,7 @@ if not st.session_state.document_id:
 
                 st.rerun()
 
-            except requests.RequestException as error:
+            except Exception as error:
                 st.session_state.upload_error = error_details(
                     error
                 )
@@ -536,7 +553,7 @@ if question:
             }
         )
 
-    except requests.RequestException as error:
+    except Exception as error:
         details = error_details(error)
 
         friendly_error = (
