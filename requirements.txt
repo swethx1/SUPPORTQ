@@ -5,6 +5,8 @@ uvicorn
 python-dotenv
 python-multipart
 pypdf
+pymupdf
+pytesseract
 chromadb
 sentence-transformers>=3.0.0
 groq
