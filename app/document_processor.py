@@ -29,7 +29,7 @@ from PIL import Image
 
 
 def extract_text_from_pdf(file_path: str) -> str:
-    """Extract text from a PDF, falling back to OCR for scanned pages."""
+    """Extract text from a PDF, falling back to OCR for scanned or hybrid pages."""
 
     pdf_path = Path(file_path)
     doc = pymupdf.open(str(pdf_path))
@@ -38,17 +38,21 @@ def extract_text_from_pdf(file_path: str) -> str:
     try:
         for page_number, page in enumerate(doc, start=1):
             # 1. Try fast native text extraction first
-            page_text = page.get_text("text") or ""
+            page_text = (page.get_text("text") or "").strip()
 
-            # 2. If the page has no readable text, render it and run OCR
-            if not page_text.strip():
+            # 2. If the page has little/no digital text (scanned or hybrid page), run OCR
+            if len(page_text) < 100:
                 pixmap = page.get_pixmap(dpi=200)
                 image = Image.open(io.BytesIO(pixmap.tobytes("png")))
-                page_text = pytesseract.image_to_string(image) or ""
+                ocr_text = (pytesseract.image_to_string(image) or "").strip()
 
-            if page_text.strip():
+                # Keep the OCR result if it extracted more text than native extraction
+                if len(ocr_text) > len(page_text):
+                    page_text = ocr_text
+
+            if page_text:
                 extracted_pages.append(
-                    f"[Page {page_number}]\n{page_text.strip()}"
+                    f"[Page {page_number}]\n{page_text}"
                 )
     finally:
         doc.close()
